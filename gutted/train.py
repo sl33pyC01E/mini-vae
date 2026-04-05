@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Train Mini VAE — 6ch causal temporal autoencoder.
+"""Train Mini VAE — causal temporal autoencoder.
 
-Phase 1: Continuous latent, 6ch (RGB + semantic) reconstruction.
-Phase 2: Insert FSQ quantization, fine-tune from Phase 1 checkpoint.
+RGB reconstruction with continuous latent.
 
 Usage:
     python -m train --frames data/frames --labels data/labels
@@ -26,7 +25,6 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 
 from model import MiniVAE
-from diffusion_observer import LatentRefinerObserver
 from discriminator import (
     TemporalPatchGAN, build_temporal_patches,
     logistic_loss_d, logistic_loss_g,
@@ -47,38 +45,18 @@ def _decode_video(path, h, w):
     return np.frombuffer(raw, dtype=np.uint8).reshape(n, h, w, 3)
 
 
-def _decode_flow_mkv(path, h, w):
-    """Decode lossless flow mkv to numpy array. R=flow_x, G=flow_y."""
-    cmd = ["ffmpeg", "-v", "quiet", "-i", str(path),
-           "-f", "rawvideo", "-pix_fmt", "rgb24",
-           "-vf", f"scale={w}:{h}", "pipe:1"]
-    raw = subprocess.run(cmd, capture_output=True).stdout
-    n = len(raw) // (h * w * 3)
-    if n == 0:
-        return np.zeros((0, h, w, 3), dtype=np.uint8)
-    return np.frombuffer(raw, dtype=np.uint8).reshape(n, h, w, 3)
-
-
 class ClipDataset(Dataset):
-    """Yields (T, 9, H, W) clips: RGB(3) + depth(1) + flow(2) + semantic(3).
+    """Yields (T, 3, H, W) RGB clips from video segments.
 
     Layout:
-        frames/{seq}.mp4             — RGB video segments
-        labels/depth/{seq}.mp4       — grayscale depth as RGB
-        labels/flow/{seq}.mkv        — lossless ffv1 (R=fx, G=fy, B=128)
-        labels/semantic/{seq}.mp4    — C-RADIO PCA features
+        frames/{seq}.mp4  — RGB video segments
     """
 
-    def __init__(self, frames_root, labels_root, clip_len=24, h=360, w=640):
+    def __init__(self, frames_root, clip_len=24, h=360, w=640):
         self.clip_len = clip_len
         self.h, self.w = h, w
 
         frames_root = str(frames_root)
-        labels_root = str(labels_root)
-        depth_dir = os.path.join(labels_root, "depth")
-        flow_dir = os.path.join(labels_root, "flow")
-        sem_dir = os.path.join(labels_root, "semantic")
-
         self.sequences = []
         if not os.path.isdir(frames_root):
             raise FileNotFoundError(f"Frames not found: {frames_root}")
@@ -88,14 +66,9 @@ class ClipDataset(Dataset):
                 continue
             name = os.path.splitext(f)[0]
             rgb_path = os.path.join(frames_root, f)
-            d_path = os.path.join(depth_dir, f)
-            f_path = os.path.join(flow_dir, name + ".mkv")
-            s_path = os.path.join(sem_dir, f)
-            if os.path.exists(d_path) and os.path.exists(f_path) and os.path.exists(s_path):
-                self.sequences.append((name, rgb_path, d_path, f_path, s_path))
+            self.sequences.append((name, rgb_path))
 
         self.clips = [(si, 0) for si in range(len(self.sequences))]
-
         print(f"  {len(self.sequences)} sequences, {len(self.clips)} clips "
               f"(T={clip_len})")
 
@@ -104,36 +77,25 @@ class ClipDataset(Dataset):
 
     def __getitem__(self, idx):
         si, start = self.clips[idx]
-        name, rgb_path, depth_path, flow_path, sem_path = self.sequences[si]
+        name, rgb_path = self.sequences[si]
 
         rgb_frames = _decode_video(rgb_path, self.h, self.w)
-        depth_frames = _decode_video(depth_path, self.h, self.w)
-        flow_frames = _decode_flow_mkv(flow_path, self.h, self.w)
-        sem_frames = _decode_video(sem_path, self.h, self.w)
-
-        n = min(len(rgb_frames), len(depth_frames),
-                len(flow_frames), len(sem_frames))
+        n = len(rgb_frames)
         end = start + self.clip_len
         if end > n:
             start = max(0, n - self.clip_len)
             end = start + self.clip_len
 
-        frames_9ch = []
+        frames = []
         for i in range(start, min(end, n)):
             rgb = torch.from_numpy(
                 rgb_frames[i].astype(np.float32).transpose(2, 0, 1) / 255.0)
-            depth = torch.from_numpy(
-                depth_frames[i][:, :, 0:1].astype(np.float32).transpose(2, 0, 1) / 255.0)
-            flow = torch.from_numpy(
-                flow_frames[i][:, :, :2].astype(np.float32).transpose(2, 0, 1) / 255.0)
-            sem = torch.from_numpy(
-                sem_frames[i].astype(np.float32).transpose(2, 0, 1) / 255.0)
-            frames_9ch.append(torch.cat([rgb, depth, flow, sem], dim=0))
+            frames.append(rgb)
 
-        while len(frames_9ch) < self.clip_len:
-            frames_9ch.append(frames_9ch[-1].clone())
+        while len(frames) < self.clip_len:
+            frames.append(frames[-1].clone())
 
-        return torch.stack(frames_9ch)  # (T, 9, H, W)
+        return torch.stack(frames)  # (T, 3, H, W)
 
 
 # -- Preview -------------------------------------------------------------------

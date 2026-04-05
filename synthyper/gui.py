@@ -633,8 +633,6 @@ class TrainingTab(tk.Frame):
             "Tiny (3ch, 3.3M, 13MB)": {"image_ch": 3, "latent_ch": 16, "enc_ch": 48, "dec_ch": "128,64,32"},
             "Small (3ch, 4M, 16MB)":  {"image_ch": 3, "latent_ch": 16, "enc_ch": 64, "dec_ch": "128,64,48"},
             "Medium (3ch, 11M, 43MB)":{"image_ch": 3, "latent_ch": 32, "enc_ch": 64, "dec_ch": "256,128,64"},
-            "Large (9ch, 11M, 43MB)": {"image_ch": 9, "latent_ch": 32, "enc_ch": 64, "dec_ch": "256,128,64"},
-            "XL (9ch, 25M, 97MB)":    {"image_ch": 9, "latent_ch": 32, "enc_ch": 96, "dec_ch": "384,192,96"},
             "Custom":                  None,
         }
         tk.Label(arch_row, text="Preset", bg=BG_PANEL, fg=FG_DIM,
@@ -2029,175 +2027,6 @@ class VideoInferenceTab(tk.Frame):
         self.after(33, self._play_video_loop, self._play_gen)
 
 
-# -- 9ch Training Tab ----------------------------------------------------------
-class NineChTrainTab(tk.Frame):
-    def __init__(self, parent):
-        super().__init__(parent, bg=BG)
-        self._video_frames = []
-        self._play_gen = 0
-        self.build()
-
-    def build(self):
-        top = tk.Frame(self, bg=BG_PANEL, padx=10, pady=10)
-        top.pack(fill="x", padx=5, pady=5)
-
-        tk.Label(top, text="9ch Training (Stage 3)", bg=BG_PANEL, fg=FG,
-                 font=FONT_TITLE).pack(anchor="w")
-
-        row1 = tk.Frame(top, bg=BG_PANEL)
-        row1.pack(fill="x", pady=(10, 0))
-        f, self.lr_var = make_float(row1, "LR", "2e-4")
-        f.pack(side="left", padx=(0, 10))
-        f, self.batch_var = make_spin(row1, "Batch", default=1)
-        f.pack(side="left", padx=(0, 10))
-        f, self.T_var = make_spin(row1, "T", default=24)
-        f.pack(side="left", padx=(0, 10))
-        f, self.steps_var = make_spin(row1, "Steps", default=30000)
-        f.pack(side="left", padx=(0, 10))
-        f, self.prec_var = make_float(row1, "Precision", "bf16")
-        f.pack(side="left")
-
-        row2 = tk.Frame(top, bg=BG_PANEL)
-        row2.pack(fill="x", pady=(5, 0))
-        f, self.w_rgb = make_float(row2, "w_rgb", 1.0)
-        f.pack(side="left", padx=(0, 10))
-        f, self.w_depth = make_float(row2, "w_depth", 0.5)
-        f.pack(side="left", padx=(0, 10))
-        f, self.w_flow = make_float(row2, "w_flow", 0.3)
-        f.pack(side="left", padx=(0, 10))
-        f, self.w_sem = make_float(row2, "w_sem", 0.5)
-        f.pack(side="left", padx=(0, 10))
-        f, self.w_temp = make_float(row2, "w_temp", 2.0)
-        f.pack(side="left", padx=(0, 10))
-        f, self.w_lpips = make_float(row2, "w_lpips", 0.5)
-        f.pack(side="left")
-
-        row3 = tk.Frame(top, bg=BG_PANEL)
-        row3.pack(fill="x", pady=(5, 0))
-        f, self.log_every = make_spin(row3, "Log", default=1)
-        f.pack(side="left", padx=(0, 10))
-        f, self.save_every = make_spin(row3, "Save", default=5000)
-        f.pack(side="left", padx=(0, 10))
-        f, self.preview_every = make_spin(row3, "Preview", default=100)
-        f.pack(side="left", padx=(0, 10))
-        f, self.logdir_var = make_float(row3, "Log dir", "synthyper_9ch_logs")
-        f.pack(side="left", padx=(0, 10))
-        f, self.resume_var = make_float(row3, "Resume",
-            os.path.join(PROJECT_ROOT, "synthyper_video_logs", "latest.pt"))
-        f.pack(side="left")
-
-        row4 = tk.Frame(top, bg=BG_PANEL)
-        row4.pack(fill="x", pady=(5, 0))
-        self.fresh_opt_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(row4, text="Fresh optimizer",
-                       variable=self.fresh_opt_var, bg=BG_PANEL, fg=FG,
-                       selectcolor=BG_INPUT, font=FONT).pack(side="left")
-        self.use_latest_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(row4, text="Resume from latest.pt",
-                       variable=self.use_latest_var, bg=BG_PANEL, fg=FG,
-                       selectcolor=BG_INPUT, font=FONT,
-                       command=self._toggle_latest).pack(side="left")
-
-        btn = tk.Frame(top, bg=BG_PANEL)
-        btn.pack(fill="x", pady=(10, 0))
-        make_btn(btn, "Train", self.start, GREEN).pack(side="left", padx=(0, 5))
-        make_btn(btn, "Stop (save)", self.stop_save, BLUE).pack(side="left", padx=(0, 5))
-        make_btn(btn, "Kill", self.kill, RED).pack(side="left")
-
-        self.preview_label = tk.Label(self, bg=BG)
-        self.preview_label.pack(pady=5)
-
-        self.log = make_log(self)
-        self.log.pack(fill="both", expand=True, padx=5, pady=5)
-        self.runner = ProcRunner(self.log)
-
-        self._check_preview()
-
-    def _toggle_latest(self):
-        if self.use_latest_var.get():
-            self.resume_var.set(os.path.join(PROJECT_ROOT,
-                self.logdir_var.get(), "latest.pt"))
-            self.fresh_opt_var.set(False)
-
-    def start(self):
-        cmd = [VENV_PYTHON, "-m", "synthyper.train_9ch",
-               "--lr", self.lr_var.get(),
-               "--batch-size", str(self.batch_var.get()),
-               "--T", str(self.T_var.get()),
-               "--total-steps", str(self.steps_var.get()),
-               "--precision", self.prec_var.get(),
-               "--w-rgb", self.w_rgb.get(),
-               "--w-depth", self.w_depth.get(),
-               "--w-flow", self.w_flow.get(),
-               "--w-semantic", self.w_sem.get(),
-               "--w-temporal", self.w_temp.get(),
-               "--w-lpips", self.w_lpips.get(),
-               "--log-every", str(self.log_every.get()),
-               "--save-every", str(self.save_every.get()),
-               "--preview-every", str(self.preview_every.get()),
-               "--logdir", self.logdir_var.get()]
-        resume = self.resume_var.get().strip()
-        if resume:
-            cmd += ["--resume", resume]
-        if self.fresh_opt_var.get():
-            cmd += ["--fresh-opt"]
-        self.runner.run(cmd, cwd=PROJECT_ROOT)
-
-    def stop_save(self):
-        logdir = os.path.join(PROJECT_ROOT, self.logdir_var.get())
-        os.makedirs(logdir, exist_ok=True)
-        Path(os.path.join(logdir, ".stop")).touch()
-        self.runner._append("[Stop file written]\n")
-
-    def kill(self):
-        self.runner.kill()
-
-    def _check_preview(self):
-        logdir = os.path.join(PROJECT_ROOT, self.logdir_var.get())
-        preview = os.path.join(logdir, "preview_latest.mp4")
-        if os.path.exists(preview):
-            try:
-                mtime = os.path.getmtime(preview)
-                if not hasattr(self, '_last_mtime') or mtime != self._last_mtime:
-                    self._last_mtime = mtime
-                    probe = subprocess.run(
-                        ["ffprobe", "-v", "quiet", "-show_entries",
-                         "stream=width,height", "-of", "csv=p=0", preview],
-                        capture_output=True, text=True)
-                    parts = probe.stdout.strip().split(",")
-                    if len(parts) >= 2:
-                        w, h = int(parts[0]), int(parts[1])
-                        cmd = ["ffmpeg", "-v", "quiet", "-i", preview,
-                               "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
-                        raw = subprocess.run(cmd, capture_output=True).stdout
-                        fs = w * h * 3
-                        n = len(raw) // fs
-                        if n > 0:
-                            scale = min(700 / w, 250 / h, 1.0)
-                            dw = int(w * scale) if scale < 1 else w
-                            dh = int(h * scale) if scale < 1 else h
-                            self._video_frames = []
-                            for fi in range(n):
-                                arr = np.frombuffer(raw[fi*fs:(fi+1)*fs],
-                                    dtype=np.uint8).reshape(h, w, 3)
-                                pil = Image.fromarray(arr)
-                                if scale < 1:
-                                    pil = pil.resize((dw, dh), Image.BILINEAR)
-                                self._video_frames.append(ImageTk.PhotoImage(pil))
-                            self._play_gen += 1
-                            self._play_loop(self._play_gen)
-            except Exception:
-                pass
-        self.after(5000, self._check_preview)
-
-    def _play_loop(self, gen_id=None):
-        if gen_id != self._play_gen or not self._video_frames:
-            return
-        idx = getattr(self, '_vidx', 0) % len(self._video_frames)
-        self.preview_label.config(image=self._video_frames[idx])
-        self._vidx = idx + 1
-        self.after(33, self._play_loop, self._play_gen)
-
 
 # -- Flatten Experiment Tab -----------------------------------------------------
 class FlattenTab(tk.Frame):
@@ -2996,21 +2825,38 @@ class App(tk.Tk):
                   background=[("selected", BG)],
                   foreground=[("selected", ACCENT)])
 
+        # Top-level: Data | Models | Compress
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, padx=5, pady=5)
 
-        nb.add(GeneratorTab(nb), text="Generator")
-        nb.add(TrainingTab(nb), text="Training")
-        nb.add(InferenceTab(nb), text="Inference")
-        nb.add(ConvertTab(nb), text="Convert")
-        nb.add(VideoGenTab(nb), text="Video Generator")
-        nb.add(VideoTrainTab(nb), text="Video Training")
-        nb.add(VideoInferenceTab(nb), text="Video Inference")
-        nb.add(NineChTrainTab(nb), text="9ch Training")
-        nb.add(FlattenTab(nb), text="Flatten")
-        nb.add(FlattenInferenceTab(nb), text="Flatten Inf")
-        nb.add(FlattenVideoTab(nb), text="Flatten Video")
-        nb.add(FlattenVideoInferenceTab(nb), text="Flatten Vid Inf")
+        # -- Data tab group --
+        data_frame = tk.Frame(nb, bg=BG)
+        data_nb = ttk.Notebook(data_frame)
+        data_nb.pack(fill="both", expand=True)
+        data_nb.add(GeneratorTab(data_nb), text="Static Gen")
+        data_nb.add(VideoGenTab(data_nb), text="Video Gen")
+        nb.add(data_frame, text="Data")
+
+        # -- Models tab group --
+        models_frame = tk.Frame(nb, bg=BG)
+        models_nb = ttk.Notebook(models_frame)
+        models_nb.pack(fill="both", expand=True)
+        models_nb.add(TrainingTab(models_nb), text="Static Train")
+        models_nb.add(InferenceTab(models_nb), text="Static Inf")
+        models_nb.add(ConvertTab(models_nb), text="Convert")
+        models_nb.add(VideoTrainTab(models_nb), text="Video Train")
+        models_nb.add(VideoInferenceTab(models_nb), text="Video Inf")
+        nb.add(models_frame, text="Models")
+
+        # -- Compress tab group --
+        compress_frame = tk.Frame(nb, bg=BG)
+        compress_nb = ttk.Notebook(compress_frame)
+        compress_nb.pack(fill="both", expand=True)
+        compress_nb.add(FlattenTab(compress_nb), text="Flatten")
+        compress_nb.add(FlattenInferenceTab(compress_nb), text="Flatten Inf")
+        compress_nb.add(FlattenVideoTab(compress_nb), text="Flatten Video")
+        compress_nb.add(FlattenVideoInferenceTab(compress_nb), text="Flatten Vid Inf")
+        nb.add(compress_frame, text="Compress")
 
 
 def main():

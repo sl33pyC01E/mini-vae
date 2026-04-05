@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Mini VAE — causal temporal video autoencoder, 9ch.
+"""Mini VAE — causal temporal video autoencoder.
 
-TAEHV-based architecture, 9ch: RGB(3) + depth(1) + flow(2) + semantic(3).
-Phase 1: continuous latent. Phase 2: FSQ quantization (added later).
+TAEHV-based architecture with configurable channel widths.
+Continuous latent with optional FSQ quantization.
 
-Architecture follows TAEHV (madebyollin) with custom channel widths.
-
-Input:  (N, T, 9, H, W)  — RGB(3) + depth(1) + flow(2) + semantic(3)
-Latent: (N, T', C_lat, H/8, W/8)  — 8x spatial, 4x temporal
-Output: (N, T'', 9, H, W) — full reconstruction
+Input:  (N, T, C_in, H, W)
+Latent: (N, T', C_lat, H/8, W/8)  — 8x spatial, up to 4x temporal
+Output: (N, T'', C_out, H, W)
 """
 
 import sys
@@ -16,29 +14,23 @@ import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from collections import namedtuple
-
 from taehv.taehv import (
     conv, Clamp, MemBlock, TPool, TGrow, TWorkItem,
     apply_model_with_memblocks,
     apply_model_with_memblocks_sequential_single_step,
 )
 
-OutputChannels = namedtuple("OutputChannels", ("rgb", "depth", "flow", "semantic"))
-
-
 class MiniVAE(nn.Module):
-    """Causal temporal VAE, 9ch.
+    """Causal temporal VAE.
 
-    RGB(3) + depth(1) + flow(2) + semantic(3) = 9ch.
-    TAEHV architecture. Continuous latent (FSQ added in Phase 2).
+    TAEHV architecture. Continuous latent with optional FSQ quantization.
     """
 
     def __init__(
         self,
         latent_channels=16,
-        image_channels=9,
-        output_channels=9,
+        image_channels=3,
+        output_channels=3,
         encoder_channels=64,
         decoder_channels=(192, 96, 64),
         encoder_time_downscale=(True, True, False),
@@ -113,15 +105,15 @@ class MiniVAE(nn.Module):
         """Create MiniVAE initialized from pretrained 3ch TAEHV weights.
 
         Loads TAEHV weights, copies matching internal layers (MemBlocks,
-        stride convs), inflates first encoder conv (3→6ch, zero-init semantic)
-        and last decoder conv (3→6ch, zero-init semantic). Latent projection
-        layers are randomly initialized if latent_channels differs from TAEHV's 16.
+        stride convs), inflates first encoder conv if image_channels > 3.
+        Latent projection layers are randomly initialized if latent_channels
+        differs from TAEHV's 16.
         """
         # Build with TAEHV-matching defaults for max weight transfer
         model = cls(
             latent_channels=kwargs.get("latent_channels", 16),
-            image_channels=9,
-            output_channels=9,
+            image_channels=kwargs.get("image_channels", 3),
+            output_channels=kwargs.get("output_channels", 3),
             encoder_channels=64,
             decoder_channels=(256, 128, 64),
             **{k: v for k, v in kwargs.items()
@@ -195,36 +187,15 @@ class MiniVAE(nn.Module):
         """Full encode-decode pass.
 
         Args:
-            x: (N, T, 9, H, W) tensor in [0, 1].
-               RGB(3) + depth(1) + flow(2) + semantic(3).
+            x: (N, T, C, H, W) tensor in [0, 1].
 
         Returns:
-            (recon, latent) where recon is (N, T'', 9, H, W) and
+            (recon, latent) where recon is (N, T'', C, H, W) and
             latent is (N, T', latent_channels, H/8, W/8).
         """
         latent = self.encode_video(x)
         recon = self.decode_video(latent)
         return recon, latent
-
-    def postprocess_output(self, x):
-        """Split and postprocess decoder output channels.
-
-        Args:
-            x: (N, T, 9, H, W) raw decoder output.
-
-        Returns:
-            OutputChannels namedtuple with:
-                rgb: (N, T, 3, H, W) clamped to [0, 1]
-                depth: (N, T, 1, H, W) clamped to [0, 1]
-                flow: (N, T, 2, H, W)
-                semantic: (N, T, 3, H, W) clamped to [0, 1]
-        """
-        return OutputChannels(
-            rgb=x[:, :, :3].clamp(0, 1),
-            depth=x[:, :, 3:4].clamp(0, 1),
-            flow=x[:, :, 4:6],
-            semantic=x[:, :, 6:9].clamp(0, 1),
-        )
 
     def param_count(self):
         """Return parameter counts for encoder, decoder, and total."""
