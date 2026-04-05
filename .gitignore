@@ -1,0 +1,48 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Training artifacts
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.npz
+
+# Logs and checkpoints
+logs/
+synthyper_logs/
+synthyper_video_logs/
+synthyper_9ch_logs/
+flatten_logs/
+flatten_video_logs/
+
+# Data
+data/
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+*.webp
+
+# Shape banks (large tensors)
+synthyper/bank/
+
+# Reference repos
+reference/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
