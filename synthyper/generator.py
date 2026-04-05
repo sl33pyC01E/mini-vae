@@ -14,6 +14,9 @@ import os
 import torch
 import torch.nn.functional as F
 
+from synthyper.patterns import PatternBank
+from synthyper import pattern_collage
+
 
 class SynthyperGenerator:
     """GPU-accelerated procedural image generator.
@@ -113,6 +116,13 @@ class SynthyperGenerator:
         self._recipe_pool = []    # list of recipe dicts (lightweight)
         self._motion_pool_T = 0
         self._motion_pool_call_count = 0
+
+        # Pattern bank for structured pattern generation
+        self.pattern_bank = PatternBank(height, width, device, self._sample_colors)
+        # Disco quadrant mode: 0=pure pattern, 1=pattern+shapes, 2=dense random, 3=structured
+        self.disco_quadrant = False
+        self._disco_weights = torch.tensor([0.25, 0.25, 0.25, 0.25],
+                                            device=device)
 
     # ------------------------------------------------------------------
     # Perlin noise bank
@@ -1137,6 +1147,185 @@ class SynthyperGenerator:
     # ------------------------------------------------------------------
 
     @torch.no_grad()
+    def _overlay_shapes_on_canvas(self, canvas, B, n_stamps_range=(3, 10),
+                                    n_micro_range=(15, 50), light=False):
+        """Composite shape stamps + micro-stamps onto an existing canvas.
+
+        Args:
+            canvas: (B, 3, H, W) tensor to overlay onto (modified in-place)
+            B: batch size
+            n_stamps_range: (min, max) stamps per image
+            n_micro_range: (min, max) micro-stamps (50% chance)
+            light: if True, reduce counts and opacity
+        """
+        if self.shape_bank is None:
+            return canvas
+        H, W = self.H, self.W
+        if light:
+            n_stamps_range = (1, 4)
+            n_micro_range = (5, 15)
+
+        n_stamps = torch.randint(n_stamps_range[0], n_stamps_range[1] + 1,
+                                  (B,), device=self.device)
+        max_stamps = n_stamps.max().item()
+
+        for si in range(max_stamps):
+            active = (si < n_stamps).float().view(B, 1, 1, 1)
+            idx = torch.randint(0, self.bank_size, (B,), device=self.device)
+            shapes = self.shape_bank[idx].clone()
+            for bi in range(B):
+                if active[bi, 0, 0, 0] > 0.5:
+                    shapes[bi] = self._transform_bank_shape(shapes[bi])
+            s_rgb = shapes[:, :3]
+            s_alpha = shapes[:, 3:4]
+            if light:
+                s_alpha = s_alpha * 0.5
+            scales = torch.rand(B, device=self.device) * 1.5 + 0.3
+            for bi in range(B):
+                if active[bi, 0, 0, 0] < 0.5:
+                    continue
+                sc = scales[bi].item()
+                th = max(4, int(self.shape_res * sc * H / 360))
+                tw = max(4, int(self.shape_res * sc * W / 640))
+                th, tw = min(th, H), min(tw, W)
+                rgb_r = F.interpolate(s_rgb[bi:bi+1], (th, tw),
+                                       mode="bilinear", align_corners=False)[0]
+                a_r = F.interpolate(s_alpha[bi:bi+1], (th, tw),
+                                     mode="bilinear", align_corners=False)[0]
+                px = torch.randint(-tw // 4, W - tw // 4, (1,)).item()
+                py = torch.randint(-th // 4, H - th // 4, (1,)).item()
+                sx = max(0, -px)
+                sy = max(0, -py)
+                ex = min(tw, W - px)
+                ey = min(th, H - py)
+                if ex <= sx or ey <= sy:
+                    continue
+                cx, cy_s = max(0, px), max(0, py)
+                rh, rw = ey - sy, ex - sx
+                a = a_r[:, sy:ey, sx:ex]
+                canvas[bi, :, cy_s:cy_s+rh, cx:cx+rw] = \
+                    canvas[bi, :, cy_s:cy_s+rh, cx:cx+rw] * (1 - a) + \
+                    rgb_r[:, sy:ey, sx:ex] * a
+
+        # Micro-stamps
+        if torch.rand(1).item() < 0.5:
+            n_micro = torch.randint(n_micro_range[0], n_micro_range[1] + 1,
+                                     (1,)).item()
+            for _ in range(n_micro):
+                for bi in range(B):
+                    sidx = torch.randint(0, self.shape_bank.shape[0], (1,)).item()
+                    rgba = self._transform_bank_shape(self.shape_bank[sidx].clone())
+                    rgb = rgba[:3]
+                    alpha = rgba[3:4]
+                    if light:
+                        alpha = alpha * 0.4
+                    sc = torch.rand(1, device=self.device).item() * 0.2 + 0.05
+                    th = max(3, int(self.shape_res * sc * H / 360))
+                    tw = max(3, int(self.shape_res * sc * W / 640))
+                    th, tw = min(th, H // 2), min(tw, W // 2)
+                    rgb_r = F.interpolate(rgb.unsqueeze(0), (th, tw),
+                                           mode="bilinear", align_corners=False)[0]
+                    a_r = F.interpolate(alpha.unsqueeze(0), (th, tw),
+                                         mode="bilinear", align_corners=False)[0]
+                    px = torch.randint(0, max(1, W - tw + 1), (1,)).item()
+                    py = torch.randint(0, max(1, H - th + 1), (1,)).item()
+                    canvas[bi, :, py:py+th, px:px+tw] = \
+                        canvas[bi, :, py:py+th, px:px+tw] * (1 - a_r) + rgb_r * a_r
+        return canvas
+
+    def _generate_disco(self, B):
+        """Four-quadrant disco generation.
+
+        Q0 (25%): pure pattern — clean mathematical pattern, no shapes
+        Q1 (25%): pattern + light shapes — collaged patterns with sparse overlay
+        Q2 (25%): dense random — current pipeline with cranked density
+        Q3 (25%): structured scenes — existing pipeline unchanged
+        """
+        H, W = self.H, self.W
+        quadrants = torch.multinomial(self._disco_weights, B, replacement=True)
+        canvas = torch.zeros(B, 3, H, W, device=self.device)
+
+        # Q0: Pure pattern
+        q0_mask = (quadrants == 0)
+        n0 = q0_mask.sum().item()
+        if n0 > 0:
+            canvas[q0_mask] = self.pattern_bank.generate(n0)
+
+        # Q1: Pattern + collage + light shapes
+        q1_mask = (quadrants == 1)
+        n1 = q1_mask.sum().item()
+        if n1 > 0:
+            pat_a = self.pattern_bank.generate(n1)
+            pat_b = self.pattern_bank.generate(n1)
+            # Random collage operation
+            op = torch.randint(0, 4, (1,)).item()
+            if op == 0:
+                combined = pattern_collage.rip_collage(pat_a, pat_b)
+            elif op == 1:
+                combined = pattern_collage.alpha_blend(pat_a, pat_b)
+            elif op == 2:
+                combined = pattern_collage.merge_halves(pat_a, pat_b)
+            else:
+                combined = pattern_collage.splice_regions(
+                    [pat_a, pat_b], self.device)
+            combined = self._overlay_shapes_on_canvas(combined, n1, light=True)
+            combined = self._post_process(combined)
+            canvas[q1_mask] = combined.clamp(0, 1)
+
+        # Q2: Dense random — existing pipeline with cranked micro-stamps
+        q2_mask = (quadrants == 2)
+        n2 = q2_mask.sum().item()
+        if n2 > 0:
+            # Run existing compositing pipeline
+            bg = self._sample_colors(n2)
+            c2 = bg.view(n2, 3, 1, 1).expand(n2, 3, H, W).clone()
+            template = self._pick_template()
+            if template != "random":
+                c2 = self._apply_scene_template(c2, template, n2)
+            # Dense layers
+            n_layers = torch.randint(5, 10, (n2,), device=self.device)
+            for li in range(n_layers.max().item()):
+                active = (li < n_layers).float().view(n2, 1, 1, 1)
+                layer_idx = torch.randint(0, self.base_layers.shape[0],
+                                           (n2,), device=self.device)
+                layer = self.base_layers[layer_idx].clone()
+                shift = (torch.rand(n2, 3, 1, 1, device=self.device) - 0.5) * 0.3
+                layer = (layer + shift).clamp(0, 1)
+                opacity = torch.rand(n2, 1, 1, 1, device=self.device) * 0.6 + 0.2
+                alpha = active * opacity
+                c2 = c2 * (1 - alpha) + layer * alpha
+            # Dense overlay: many stamps + many micro-stamps
+            c2 = self._overlay_shapes_on_canvas(c2, n2,
+                                                 n_stamps_range=(5, 15),
+                                                 n_micro_range=(200, 500))
+            # Fractal layout
+            if torch.rand(1).item() < 0.5 and self.shape_bank is not None:
+                c2 = self._render_fractal_layout(c2, n_shapes=15)
+            c2 = self._post_process(c2)
+            canvas[q2_mask] = c2.clamp(0, 1)
+
+        # Q3: Structured scenes — existing template pipeline
+        q3_mask = (quadrants == 3)
+        n3 = q3_mask.sum().item()
+        if n3 > 0:
+            # Force a structured template
+            old_probs = self.template_probs.clone()
+            # Zero out "random" and boost structured templates
+            self.template_probs[0] = 0
+            self.template_probs = self.template_probs / (self.template_probs.sum() + 1e-8)
+            bg = self._sample_colors(n3)
+            c3 = bg.view(n3, 3, 1, 1).expand(n3, 3, H, W).clone()
+            template = self._pick_template()
+            c3 = self._apply_scene_template(c3, template, n3)
+            c3 = self._overlay_shapes_on_canvas(c3, n3,
+                                                 n_stamps_range=(2, 6),
+                                                 n_micro_range=(10, 30))
+            c3 = self._post_process(c3)
+            canvas[q3_mask] = c3.clamp(0, 1)
+            self.template_probs = old_probs
+
+        return canvas.clamp(0, 1)
+
     def generate(self, batch_size):
         """Generate a batch of synthetic images.
 
@@ -1149,6 +1338,11 @@ class SynthyperGenerator:
         self._maybe_refresh_dynamic()
 
         B = batch_size
+
+        # Disco quadrant mode: four balanced quadrants
+        if self.disco_quadrant:
+            return self._generate_disco(B)
+
         H, W = self.H, self.W
 
         # Start with random background
@@ -1269,81 +1463,10 @@ class SynthyperGenerator:
             alpha = opacity * active
             canvas = canvas * (1 - alpha) + layer * alpha
 
-        # --- Shape stamps (from bank + per-shape transform) ---
-        for si in range(max_stamps):
-            active = (si < n_stamps).float().view(B, 1, 1, 1)
-
-            idx = torch.randint(0, self.bank_size, (B,), device=self.device)
-            shapes = self.shape_bank[idx].clone()  # (B, 4, S, S)
-            # Apply per-shape transform
-            for bi in range(B):
-                if active[bi, 0, 0, 0] > 0.5:
-                    shapes[bi] = self._transform_bank_shape(shapes[bi])
-            s_rgb = shapes[:, :3]
-            s_alpha = shapes[:, 3:4]
-
-            # Random scale
-            scales = torch.rand(B, device=self.device) * 1.5 + 0.3
-
-            for bi in range(B):
-                if active[bi, 0, 0, 0] < 0.5:
-                    continue
-                sc = scales[bi].item()
-                th = max(4, int(self.shape_res * sc * H / 360))
-                tw = max(4, int(self.shape_res * sc * W / 640))
-                th = min(th, H)
-                tw = min(tw, W)
-
-                rgb_r = F.interpolate(
-                    s_rgb[bi:bi+1], (th, tw),
-                    mode="bilinear", align_corners=False)[0]
-                a_r = F.interpolate(
-                    s_alpha[bi:bi+1], (th, tw),
-                    mode="bilinear", align_corners=False)[0]
-
-                px = torch.randint(-tw // 4, W - tw // 4, (1,)).item()
-                py = torch.randint(-th // 4, H - th // 4, (1,)).item()
-
-                sx = max(0, -px)
-                sy = max(0, -py)
-                ex = min(tw, W - px)
-                ey = min(th, H - py)
-                if ex <= sx or ey <= sy:
-                    continue
-                cx, cy_s = max(0, px), max(0, py)
-                rh, rw = ey - sy, ex - sx
-
-                a = a_r[:, sy:ey, sx:ex]
-                canvas[bi, :, cy_s:cy_s+rh, cx:cx+rw] = \
-                    canvas[bi, :, cy_s:cy_s+rh, cx:cx+rw] * (1 - a) + \
-                    rgb_r[:, sy:ey, sx:ex] * a
-
-        # --- Micro-stamp pass (50% chance) — dense tiny shapes ---
-        if torch.rand(1).item() < 0.5 and self.shape_bank is not None:
-            n_micro = torch.randint(15, 50, (1,)).item()
-            for _ in range(n_micro):
-                for bi in range(B):
-                    sidx = torch.randint(0, self.shape_bank.shape[0], (1,)).item()
-                    rgba = self._transform_bank_shape(self.shape_bank[sidx].clone())
-                    rgb = rgba[:3]
-                    alpha = rgba[3:4]
-                    # Small scale: 0.05 - 0.25 of normal
-                    sc = torch.rand(1, device=self.device).item() * 0.2 + 0.05
-                    th = max(3, int(self.shape_res * sc * H / 360))
-                    tw = max(3, int(self.shape_res * sc * W / 640))
-                    th, tw = min(th, H // 2), min(tw, W // 2)
-
-                    rgb_r = F.interpolate(rgb.unsqueeze(0), (th, tw),
-                                          mode="bilinear", align_corners=False)[0]
-                    a_r = F.interpolate(alpha.unsqueeze(0), (th, tw),
-                                        mode="bilinear", align_corners=False)[0]
-
-                    px = torch.randint(0, W - tw + 1, (1,)).item()
-                    py = torch.randint(0, H - th + 1, (1,)).item()
-
-                    a = a_r
-                    canvas[bi, :, py:py+th, px:px+tw] = \
-                        canvas[bi, :, py:py+th, px:px+tw] * (1 - a) + rgb_r * a
+        # --- Shape stamps + micro-stamps (via extracted method) ---
+        stamp_range = (n_stamps.min().item(), n_stamps.max().item())
+        canvas = self._overlay_shapes_on_canvas(canvas, B,
+                                                 n_stamps_range=stamp_range)
 
         # --- Optional: fractal layout pass (30% of batches) ---
         if torch.rand(1).item() < 0.3 and self.shape_bank is not None:

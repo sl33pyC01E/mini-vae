@@ -101,18 +101,21 @@ def train(args):
     logdir = pathlib.Path(args.logdir)
     logdir.mkdir(parents=True, exist_ok=True)
 
-    # -- Model (3ch RGB, no temporal) --
+    # -- Model --
+    dec_ch = tuple(int(x) for x in args.dec_ch.split(","))
     model = MiniVAE(
         latent_channels=args.latent_ch,
-        image_channels=3,
-        output_channels=3,
-        encoder_channels=64,
-        decoder_channels=(256, 128, 64),
+        image_channels=args.image_ch,
+        output_channels=args.image_ch,
+        encoder_channels=args.enc_ch,
+        decoder_channels=dec_ch,
         encoder_time_downscale=(False, False, False),
         decoder_time_upscale=(False, False, False),
     ).to(device)
     pc = model.param_count()
-    print(f"MiniVAE (3ch, no temporal): {pc['total']:,} params")
+    mb = sum(p.numel() * 4 for p in model.parameters()) / 1024 / 1024
+    print(f"MiniVAE ({args.image_ch}ch, no temporal): {pc['total']:,} params, "
+          f"{mb:.1f}MB")
 
     # -- Generator --
     gen = SynthyperGenerator(
@@ -132,8 +135,10 @@ def train(args):
         gen.build_base_layers()
     else:
         gen.build_banks()
+    if args.disco:
+        gen.disco_quadrant = True
     print(f"Generator: bank={gen.bank_size}, layers={args.n_layers}, "
-          f"alpha={args.alpha}")
+          f"alpha={args.alpha}, disco={gen.disco_quadrant}")
 
     # -- LPIPS --
     lpips_fn = None
@@ -268,10 +273,10 @@ def train(args):
                 "global_step": global_step,
                 "config": {
                     "latent_channels": args.latent_ch,
-                    "image_channels": 3,
+                    "image_channels": args.image_ch,
                     "output_channels": 3,
-                    "encoder_channels": 64,
-                    "decoder_channels": "256,128,64",
+                    "encoder_channels": args.enc_ch,
+                    "decoder_channels": args.dec_ch,
                     "synthyper": True,
                 },
             }
@@ -293,7 +298,7 @@ def train(args):
             "global_step": global_step,
             "config": {
                 "latent_channels": args.latent_ch,
-                "image_channels": 3,
+                "image_channels": args.image_ch,
                 "output_channels": 3,
                 "encoder_channels": 64,
                 "decoder_channels": "256,128,64",
@@ -312,7 +317,13 @@ def main():
     p = argparse.ArgumentParser(description="SynthyperVAE training")
     p.add_argument("--H", type=int, default=360)
     p.add_argument("--W", type=int, default=640)
+    p.add_argument("--image-ch", type=int, default=3,
+                   help="Input/output channels (3=RGB, 9=RGB+depth+flow+semantic)")
     p.add_argument("--latent-ch", type=int, default=32)
+    p.add_argument("--enc-ch", type=int, default=64,
+                   help="Encoder channel width")
+    p.add_argument("--dec-ch", default="256,128,64",
+                   help="Decoder channel widths (comma-separated, 3 stages)")
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--lr", default="2e-4")
     p.add_argument("--total-steps", type=int, default=30000)
@@ -325,6 +336,9 @@ def main():
     p.add_argument("--bank-size", type=int, default=500)
     p.add_argument("--n-layers", type=int, default=128)
     p.add_argument("--alpha", type=float, default=3.0)
+    p.add_argument("--disco", action="store_true",
+                   help="Enable disco quadrant mode (25%% pattern / 25%% collage / "
+                        "25%% dense random / 25%% structured)")
     p.add_argument("--resume", default=None)
     p.add_argument("--fresh-opt", action="store_true")
     p.add_argument("--logdir", default="synthyper_logs")

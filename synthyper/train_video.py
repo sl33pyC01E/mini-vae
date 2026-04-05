@@ -154,8 +154,11 @@ def train(args):
         gen.load_motion_pool(pool_path)
     else:
         gen.build_motion_pool(n_clips=args.pool_size, T=args.T)
+    if args.disco:
+        gen.disco_quadrant = True
     print(f"Generator: bank={gen.bank_size}, layers={args.n_layers}, "
-          f"T={args.T}, pool={gen.motion_pool_stats()}")
+          f"T={args.T}, pool={gen.motion_pool_stats()}, "
+          f"disco={gen.disco_quadrant}")
 
     # -- LPIPS --
     lpips_fn = None
@@ -391,6 +394,8 @@ def main():
     p.add_argument("--n-layers", type=int, default=128)
     p.add_argument("--pool-size", type=int, default=200)
     p.add_argument("--alpha", type=float, default=3.0)
+    p.add_argument("--disco", action="store_true",
+                   help="Enable disco quadrant mode")
     p.add_argument("--resume", default=None)
     p.add_argument("--fresh-opt", action="store_true")
     p.add_argument("--logdir", default="synthyper_video_logs")

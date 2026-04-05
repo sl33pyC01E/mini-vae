@@ -333,7 +333,13 @@ class GeneratorTab(tk.Frame):
         br5 = tk.Frame(L, bg=BG_PANEL)
         br5.pack(fill="x", pady=2)
         make_btn(br5, "Empty Banks", self.empty_banks, RED, 12).pack(side="left", padx=(0, 3))
-        make_btn(br5, "Disco Bank", self.disco_bank, "#dd44dd", 12).pack(side="left")
+        make_btn(br5, "Disco Bank", self.disco_bank, "#dd44dd", 12).pack(side="left", padx=(0, 3))
+        self.disco_quadrant_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(br5, text="Disco Quadrant", variable=self.disco_quadrant_var,
+                       bg=BG_PANEL, fg=FG, selectcolor=BG_INPUT,
+                       activebackground=BG_PANEL, activeforeground=FG,
+                       font=FONT_SMALL, command=self._toggle_disco_quadrant
+                       ).pack(side="left")
 
         # Stats
         self.stats_label = tk.Label(L, text="Banks: not built", bg=BG_PANEL,
@@ -493,6 +499,13 @@ class GeneratorTab(tk.Frame):
         self.bank_canvas.delete("all")
         self.stats_label.config(text="Banks emptied")
 
+    def _toggle_disco_quadrant(self):
+        """Toggle disco quadrant mode on the generator."""
+        gen = self._get_gen()
+        gen.disco_quadrant = self.disco_quadrant_var.get()
+        state = "ON" if gen.disco_quadrant else "OFF"
+        self.stats_label.config(text=f"Disco quadrant mode: {state}")
+
     def disco_bank(self):
         """Build a bank where every shape has completely random parameters."""
         gen = self._get_gen()
@@ -611,9 +624,53 @@ class TrainingTab(tk.Frame):
         tk.Label(top, text="SynthyperVAE Training", bg=BG_PANEL, fg=FG,
                  font=FONT_TITLE).pack(anchor="w")
 
+        # Model architecture presets
+        arch_row = tk.Frame(top, bg=BG_PANEL)
+        arch_row.pack(fill="x", pady=(10, 0))
+        self._presets = {
+            "Pico (3ch, 1M, 4MB)":    {"image_ch": 3, "latent_ch": 4,  "enc_ch": 32, "dec_ch": "64,32,16"},
+            "Nano (3ch, 1.2M, 5MB)":  {"image_ch": 3, "latent_ch": 8,  "enc_ch": 32, "dec_ch": "64,48,32"},
+            "Tiny (3ch, 3.3M, 13MB)": {"image_ch": 3, "latent_ch": 16, "enc_ch": 48, "dec_ch": "128,64,32"},
+            "Small (3ch, 4M, 16MB)":  {"image_ch": 3, "latent_ch": 16, "enc_ch": 64, "dec_ch": "128,64,48"},
+            "Medium (3ch, 11M, 43MB)":{"image_ch": 3, "latent_ch": 32, "enc_ch": 64, "dec_ch": "256,128,64"},
+            "Large (9ch, 11M, 43MB)": {"image_ch": 9, "latent_ch": 32, "enc_ch": 64, "dec_ch": "256,128,64"},
+            "XL (9ch, 25M, 97MB)":    {"image_ch": 9, "latent_ch": 32, "enc_ch": 96, "dec_ch": "384,192,96"},
+            "Custom":                  None,
+        }
+        tk.Label(arch_row, text="Preset", bg=BG_PANEL, fg=FG_DIM,
+                 font=FONT_SMALL).pack(side="left", padx=(0, 5))
+        self.preset_var = tk.StringVar(value="Medium (3ch, 11M, 43MB)")
+        preset_menu = tk.OptionMenu(arch_row, self.preset_var,
+                                     *self._presets.keys(),
+                                     command=self._apply_preset)
+        preset_menu.config(bg=BG_INPUT, fg=FG, font=FONT_SMALL,
+                           activebackground=BG_PANEL, activeforeground=FG,
+                           highlightthickness=0, borderwidth=0)
+        preset_menu.pack(side="left", padx=(0, 10))
+
+        f, self.image_ch_var = make_spin(arch_row, "Image ch", default=3)
+        f.pack(side="left", padx=(0, 10))
+        f, self.latent_var = make_spin(arch_row, "Latent ch", default=32)
+        f.pack(side="left", padx=(0, 10))
+        f, self.enc_ch_var = make_spin(arch_row, "Enc ch", default=64)
+        f.pack(side="left", padx=(0, 10))
+        f, self.dec_ch_var = make_float(arch_row, "Dec ch", "256,128,64", width=12)
+        f.pack(side="left")
+
+        # Resolution
+        res_row = tk.Frame(top, bg=BG_PANEL)
+        res_row.pack(fill="x", pady=(5, 0))
+        f, self.H_var = make_spin(res_row, "H", default=360)
+        f.pack(side="left", padx=(0, 10))
+        f, self.W_var = make_spin(res_row, "W", default=640)
+        f.pack(side="left", padx=(0, 10))
+        tk.Label(res_row, text="Spatial: 8x | Temporal: off (static)",
+                 bg=BG_PANEL, fg=FG_DIM, font=FONT_SMALL).pack(
+                     side="left", padx=(10, 0))
+
         # Params
         row1 = tk.Frame(top, bg=BG_PANEL)
-        row1.pack(fill="x", pady=(10, 0))
+        row1.pack(fill="x", pady=(5, 0))
         f, self.lr_var = make_float(row1, "LR", "2e-4")
         f.pack(side="left", padx=(0, 10))
         f, self.batch_var = make_spin(row1, "Batch", default=4)
@@ -621,8 +678,6 @@ class TrainingTab(tk.Frame):
         f, self.steps_var = make_spin(row1, "Total steps", default=30000)
         f.pack(side="left", padx=(0, 10))
         f, self.prec_var = make_float(row1, "Precision", "bf16")
-        f.pack(side="left", padx=(0, 10))
-        f, self.latent_var = make_spin(row1, "Latent ch", default=32)
         f.pack(side="left")
 
         row2 = tk.Frame(top, bg=BG_PANEL)
@@ -657,7 +712,12 @@ class TrainingTab(tk.Frame):
         btn_row.pack(fill="x", pady=(10, 0))
         make_btn(btn_row, "Train", self.start, GREEN).pack(side="left", padx=(0, 5))
         make_btn(btn_row, "Stop (save)", self.stop_save, BLUE).pack(side="left", padx=(0, 5))
-        make_btn(btn_row, "Kill", self.kill, RED).pack(side="left")
+        make_btn(btn_row, "Kill", self.kill, RED).pack(side="left", padx=(0, 5))
+        self.disco_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(btn_row, text="Disco Quadrant", variable=self.disco_var,
+                       bg=BG_PANEL, fg=FG, selectcolor=BG_INPUT,
+                       activebackground=BG_PANEL, activeforeground=FG,
+                       font=FONT_SMALL).pack(side="left")
 
         # Preview
         self.preview_label = tk.Label(self, bg=BG)
@@ -672,13 +732,28 @@ class TrainingTab(tk.Frame):
         # Auto-refresh preview
         self._check_preview()
 
+    def _apply_preset(self, name):
+        """Apply architecture preset to the controls."""
+        cfg = self._presets.get(name)
+        if cfg is None:
+            return  # Custom — don't change anything
+        self.image_ch_var.set(cfg["image_ch"])
+        self.latent_var.set(cfg["latent_ch"])
+        self.enc_ch_var.set(cfg["enc_ch"])
+        self.dec_ch_var.set(cfg["dec_ch"])
+
     def start(self):
         cmd = [VENV_PYTHON, "-m", "synthyper.train_synthyper",
+               "--H", str(self.H_var.get()),
+               "--W", str(self.W_var.get()),
+               "--image-ch", str(self.image_ch_var.get()),
                "--lr", self.lr_var.get(),
                "--batch-size", str(self.batch_var.get()),
                "--total-steps", str(self.steps_var.get()),
                "--precision", self.prec_var.get(),
                "--latent-ch", str(self.latent_var.get()),
+               "--enc-ch", str(self.enc_ch_var.get()),
+               "--dec-ch", self.dec_ch_var.get(),
                "--w-mse", self.w_mse_var.get(),
                "--w-lpips", self.w_lpips_var.get(),
                "--bank-size", str(self.min_shapes_var.get()),
@@ -691,6 +766,8 @@ class TrainingTab(tk.Frame):
         resume = self.resume_var.get().strip()
         if resume:
             cmd += ["--resume", resume]
+        if self.disco_var.get():
+            cmd.append("--disco")
         self.runner.run(cmd, cwd=PROJECT_ROOT)
 
     def stop_save(self):
@@ -1546,7 +1623,12 @@ class VideoTrainTab(tk.Frame):
             side="left", padx=(0, 5))
         make_btn(btn_row, "Stop (save)", self.stop_save, BLUE).pack(
             side="left", padx=(0, 5))
-        make_btn(btn_row, "Kill", self.kill, RED).pack(side="left")
+        make_btn(btn_row, "Kill", self.kill, RED).pack(side="left", padx=(0, 5))
+        self.disco_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(btn_row, text="Disco Quadrant", variable=self.disco_var,
+                       bg=BG_PANEL, fg=FG, selectcolor=BG_INPUT,
+                       activebackground=BG_PANEL, activeforeground=FG,
+                       font=FONT_SMALL).pack(side="left")
 
         # Preview
         self.preview_label = tk.Label(self, bg=BG)
@@ -1587,6 +1669,8 @@ class VideoTrainTab(tk.Frame):
             cmd += ["--resume", resume]
         if self.fresh_opt_var.get():
             cmd += ["--fresh-opt"]
+        if self.disco_var.get():
+            cmd.append("--disco")
         self.runner.run(cmd, cwd=PROJECT_ROOT)
 
     def stop_save(self):
