@@ -357,19 +357,26 @@ class InferenceTab(tk.Frame):
             else:
                 grid = rows[0]
 
-        pil_img = Image.fromarray(grid)
-        # Scale to fit
+        pil_full = Image.fromarray(grid)
+        # Save to inference dir
+        import time as _time
+        inf_dir = os.path.join(PROJECT_ROOT, "synthyper_logs", "inference")
+        os.makedirs(inf_dir, exist_ok=True)
+        pil_full.save(os.path.join(inf_dir,
+            f"static_inf_{int(_time.time())}.png"))
+
+        # Scale to fit display
         max_w = 1000
         max_h = 600
-        scale = min(max_w / pil_img.width, max_h / pil_img.height, 1.0)
+        scale = min(max_w / pil_full.width, max_h / pil_full.height, 1.0)
         if scale < 1.0:
-            pil_img = pil_img.resize(
-                (int(pil_img.width * scale), int(pil_img.height * scale)),
+            pil_full = pil_full.resize(
+                (int(pil_full.width * scale), int(pil_full.height * scale)),
                 Image.BILINEAR)
 
-        self._preview_photo = ImageTk.PhotoImage(pil_img)
+        self._preview_photo = ImageTk.PhotoImage(pil_full)
         self.preview_label.config(image=self._preview_photo)
-        self.status_label.config(text=f"Inference: {len(pairs)} images")
+        self.status_label.config(text=f"Inference: {len(pairs)} images (saved)")
 
 
 # -- Convert Tab ---------------------------------------------------------------
@@ -960,15 +967,33 @@ class VideoInferenceTab(tk.Frame):
         dw = int(frame_w * scale) if scale < 1 else frame_w
         dh = int(H * scale) if scale < 1 else H
 
+        # Save inference video
+        import time as _time
+        inf_dir = os.path.join(PROJECT_ROOT, "synthyper_video_logs", "inference")
+        os.makedirs(inf_dir, exist_ok=True)
+        ts = int(_time.time())
+        vid_path = os.path.join(inf_dir, f"video_inf_{ts}.mp4")
+        cmd = ["ffmpeg", "-y", "-v", "quiet",
+               "-f", "rawvideo", "-pix_fmt", "rgb24",
+               "-s", f"{frame_w}x{H}", "-r", "30",
+               "-i", "pipe:0",
+               "-c:v", "libx264", "-crf", "18",
+               "-pix_fmt", "yuv420p", vid_path]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+
         self._video_frames = []
         for t in range(T_show):
             g = (gt[t].transpose(1, 2, 0) * 255).clip(0, 255).astype(np.uint8)
             r = (rc[t].transpose(1, 2, 0) * 255).clip(0, 255).astype(np.uint8)
             frame = np.concatenate([g, sep, r], axis=1)
+            proc.stdin.write(frame.tobytes())
             pil = Image.fromarray(frame)
             if scale < 1:
                 pil = pil.resize((dw, dh), Image.BILINEAR)
             self._video_frames.append(ImageTk.PhotoImage(pil))
+
+        proc.stdin.close()
+        proc.wait()
 
         self._play_gen += 1
         self._play_video_loop(self._play_gen)

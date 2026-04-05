@@ -359,12 +359,20 @@ class FlattenInferenceTab(tk.Frame):
             rows.append(row)
 
         grid = np.concatenate(sum([[r, gap] for r in rows], [])[:-1], axis=0)
-        pil = Image.fromarray(grid)
-        scale = min(900 / pil.width, 500 / pil.height, 1.0)
+        pil_full = Image.fromarray(grid)
+        # Save to inference dir
+        import time as _time
+        inf_dir = os.path.join(PROJECT_ROOT, "flatten_logs", "inference")
+        os.makedirs(inf_dir, exist_ok=True)
+        pil_full.save(os.path.join(inf_dir,
+            f"flatten_inf_{int(_time.time())}.png"))
+
+        scale = min(900 / pil_full.width, 500 / pil_full.height, 1.0)
         if scale < 1:
-            pil = pil.resize((int(pil.width * scale), int(pil.height * scale)),
-                             Image.BILINEAR)
-        self._preview_photo = ImageTk.PhotoImage(pil)
+            pil_full = pil_full.resize(
+                (int(pil_full.width * scale), int(pil_full.height * scale)),
+                Image.BILINEAR)
+        self._preview_photo = ImageTk.PhotoImage(pil_full)
         self.preview_label.config(image=self._preview_photo)
 
 
@@ -771,16 +779,34 @@ class FlattenVideoInferenceTab(tk.Frame):
         dw = int(frame_w * scale) if scale < 1 else frame_w
         dh = int(H * scale) if scale < 1 else H
 
+        # Save inference video
+        import time as _time
+        inf_dir = os.path.join(PROJECT_ROOT, "flatten_video_logs", "inference")
+        os.makedirs(inf_dir, exist_ok=True)
+        ts = int(_time.time())
+        vid_path = os.path.join(inf_dir, f"flatten_vid_inf_{ts}.mp4")
+        cmd = ["ffmpeg", "-y", "-v", "quiet",
+               "-f", "rawvideo", "-pix_fmt", "rgb24",
+               "-s", f"{frame_w}x{H}", "-r", "30",
+               "-i", "pipe:0",
+               "-c:v", "libx264", "-crf", "18",
+               "-pix_fmt", "yuv420p", vid_path]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+
         self._video_frames = []
         for t in range(T_show):
             g = (gt[t].transpose(1, 2, 0) * 255).clip(0, 255).astype(np.uint8)
             v = (rc_vae[t].transpose(1, 2, 0) * 255).clip(0, 255).astype(np.uint8)
             f = (rc_flat[t].transpose(1, 2, 0) * 255).clip(0, 255).astype(np.uint8)
             frame = np.concatenate([g, sep, v, sep, f], axis=1)
+            proc.stdin.write(frame.tobytes())
             pil = Image.fromarray(frame)
             if scale < 1:
                 pil = pil.resize((dw, dh), Image.BILINEAR)
             self._video_frames.append(ImageTk.PhotoImage(pil))
+
+        proc.stdin.close()
+        proc.wait()
 
         self._video_idx = 0
         self._play_gen += 1
