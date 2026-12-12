@@ -1,10 +1,12 @@
 # Mini VAE research lab
 
-This is an experimental small-autoencoder workspace. The [procedural generator](synthyper/generator.py) and [static trainer](synthyper/train_synthyper.py) support training on synthetic images generated as training runs; the [temporal trainer](synthyper/train_video.py) extends the work to clips. Separate local-data experiments are under [`gutted/`](gutted/).
+I built this small autoencoder lab to test how compact visual encoders could be trained on procedural images and clips. It includes the generator, static and temporal trainers, and finite scalar quantization experiments.
 
-The clip below is a qualitative example from the synthetic-training experiment, not a benchmark or a claim about performance on unseen real video.
+**Example result:** This clip is a qualitative example from the synthetic-training experiment. It shows the experiment output, not performance on unseen real video.
 
 https://github.com/user-attachments/assets/0383eec9-56f2-41f1-9900-1edf918610ae
+
+**Why it matters:** Generating data during training lets me change the patterns and motion a codec sees, then inspect what it keeps or loses. The [generator](synthyper/generator.py) and [temporal trainer](synthyper/train_video.py) are the quickest way into the experiment. Separate local-data tests are in [`gutted/`](gutted/).
 
 ## Source entry points
 
